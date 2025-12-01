@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Universal Unit Converter</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Use Inter font -->
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        /* Custom styles for better aesthetics */
+        .converter-card {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 5px 10px -5px rgba(0, 0, 0, 0.04);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="app" class="p-4 md:p-8 w-full max-w-md">
+        <div class="converter-card bg-white p-6 md:p-8 rounded-xl border border-gray-200">
+            <h1 class="text-3xl font-extrabold text-gray-900 mb-2">Universal Converter</h1>
+            <p class="text-gray-500 mb-6">Convert Length, Mass, and Temperature units instantly.</p>
+
+            <!-- Status for Firebase (Required setup, even if not strictly used for conversion data) -->
+            <div id="firebase-status" class="text-xs text-gray-500 mb-4 transition-opacity duration-300">
+                Initializing services...
+            </div>
+
+            <!-- Unit Category Selection -->
+            <div class="mb-5">
+                <label for="category" class="block text-sm font-medium text-gray-700 mb-1">Unit Category</label>
+                <select id="category" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150 shadow-sm bg-gray-50 text-gray-800">
+                    <option value="length">Length</option>
+                    <option value="mass">Mass</option>
+                    <option value="temperature">Temperature</option>
+                </select>
+            </div>
+
+            <!-- Input Value -->
+            <div class="mb-5">
+                <label for="inputValue" class="block text-sm font-medium text-gray-700 mb-1">Input Value</label>
+                <input type="number" id="inputValue" value="1" min="0" step="any" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm text-gray-800" placeholder="Enter value" />
+            </div>
+
+            <!-- FROM and TO Selectors -->
+            <div class="grid grid-cols-2 gap-4 mb-8">
+                <div>
+                    <label for="unitFrom" class="block text-sm font-medium text-gray-700 mb-1">Convert From</label>
+                    <select id="unitFrom" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150 shadow-sm bg-white text-gray-800"></select>
+                </div>
+                <div>
+                    <label for="unitTo" class="block text-sm font-medium text-gray-700 mb-1">Convert To</label>
+                    <select id="unitTo" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150 shadow-sm bg-white text-gray-800"></select>
+                </div>
+            </div>
+
+            <!-- Result Display Area -->
+            <div class="bg-blue-50 border border-blue-200 p-4 rounded-lg flex justify-between items-center transition duration-300">
+                <div>
+                    <p class="text-sm text-blue-700 font-medium">Converted Result:</p>
+                    <p id="resultDisplay" class="text-2xl font-bold text-blue-900 break-all">1.00</p>
+                </div>
+                <button id="copyBtn" class="bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-200 text-sm active:scale-95">
+                    Copy
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, onSnapshot, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        const statusEl = document.getElementById('firebase-status');
+
+        let app;
+        let auth;
+        let db;
+        let userId;
+
+        // --- Firebase Initialization and Authentication ---
+        async function initFirebase() {
+            try {
+                // setLogLevel('Debug'); // Uncomment for debugging
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // Authentication Logic
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                    statusEl.textContent = 'User signed in with custom token.';
+                } else {
+                    await signInAnonymously(auth);
+                    statusEl.textContent = 'User signed in anonymously.';
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        statusEl.textContent = `Firebase initialized. User ID: ${userId.substring(0, 8)}...`;
+                    } else {
+                        statusEl.textContent = 'Authentication failed. Using temporary ID.';
+                        userId = crypto.randomUUID();
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase initialization or sign-in failed:", error);
+                statusEl.textContent = 'Firebase Error. Check console for details.';
+                userId = crypto.randomUUID();
+            }
+        }
+
+        // --- Conversion Data and Logic ---
+
+        // Defines the conversion units and their base factor (relative to the first unit in the category)
+        const UNIT_DATA = {
+            length: {
+                base: 'meter',
+                units: [
+                    { name: 'Meters', value: 'meter', factor: 1 },
+                    { name: 'Kilometers', value: 'kilometer', factor: 0.001 },
+                    { name: 'Feet', value: 'feet', factor: 3.28084 },
+                    { name: 'Miles', value: 'mile', factor: 0.000621371 },
+                ]
+            },
+            mass: {
+                base: 'kilogram',
+                units: [
+                    { name: 'Kilograms', value: 'kilogram', factor: 1 },
+                    { name: 'Grams', value: 'gram', factor: 1000 },
+                    { name: 'Pounds', value: 'pound', factor: 2.20462 },
+                    { name: 'Ounces', value: 'ounce', factor: 35.274 },
+                ]
+            },
+            temperature: {
+                base: 'celsius', // Temperature needs special functions, not factors
+                units: [
+                    { name: 'Celsius (°C)', value: 'celsius' },
+                    { name: 'Fahrenheit (°F)', value: 'fahrenheit' },
+                    { name: 'Kelvin (K)', value: 'kelvin' },
+                ]
+            }
+        };
+
+        // DOM Elements
+        const categorySelect = document.getElementById('category');
+        const unitFromSelect = document.getElementById('unitFrom');
+        const unitToSelect = document.getElementById('unitTo');
+        const inputValueEl = document.getElementById('inputValue');
+        const resultDisplay = document.getElementById('resultDisplay');
+        const copyBtn = document.getElementById('copyBtn');
+
+        // Helper function for temperature conversion
+        function convertTemperature(value, from, to) {
+            let celsius;
+            // Step 1: Convert all to Celsius first
+            if (from === 'celsius') {
+                celsius = value;
+            } else if (from === 'fahrenheit') {
+                celsius = (value - 32) * 5 / 9;
+            } else if (from === 'kelvin') {
+                celsius = value - 273.15;
+            } else {
+                return NaN;
+            }
+
+            // Step 2: Convert from Celsius to target
+            if (to === 'celsius') {
+                return celsius;
+            } else if (to === 'fahrenheit') {
+                return celsius * 9 / 5 + 32;
+            } else if (to === 'kelvin') {
+                return celsius + 273.15;
+            }
+            return NaN;
+        }
+
+        // Main Conversion Function
+        function performConversion() {
+            const category = categorySelect.value;
+            const unitFrom = unitFromSelect.value;
+            const unitTo = unitToSelect.value;
+            const value = parseFloat(inputValueEl.value);
+
+            if (isNaN(value) || value === null) {
+                resultDisplay.textContent = 'Invalid Input';
+                return;
+            }
+
+            if (unitFrom === unitTo) {
+                resultDisplay.textContent = value.toFixed(2);
+                return;
+            }
+
+            let result;
+
+            if (category === 'temperature') {
+                result = convertTemperature(value, unitFrom, unitTo);
+            } else {
+                // Standard Unit Conversion (Length, Mass)
+                const data = UNIT_DATA[category];
+                const unitFromObj = data.units.find(u => u.value === unitFrom);
+                const unitToObj = data.units.find(u => u.value === unitTo);
+
+                if (!unitFromObj || !unitToObj) {
+                    resultDisplay.textContent = 'Unit Error';
+                    return;
+                }
+
+                // 1. Convert initial value to the base unit (e.g., Meters or Kilograms)
+                const valueInBase = value / unitFromObj.factor;
+
+                // 2. Convert from the base unit to the target unit
+                result = valueInBase * unitToObj.factor;
+            }
+
+            if (!isNaN(result)) {
+                resultDisplay.textContent = result.toFixed(4); // Display result with 4 decimal places
+            } else {
+                resultDisplay.textContent = 'Conversion Error';
+            }
+        }
+
+        // Populates the 'From' and 'To' dropdowns based on the selected category
+        function populateUnits() {
+            const category = categorySelect.value;
+            const units = UNIT_DATA[category].units;
+
+            unitFromSelect.innerHTML = '';
+            unitToSelect.innerHTML = '';
+
+            units.forEach(unit => {
+                const optionFrom = document.createElement('option');
+                optionFrom.value = unit.value;
+                optionFrom.textContent = unit.name;
+                unitFromSelect.appendChild(optionFrom);
+
+                const optionTo = document.createElement('option');
+                optionTo.value = unit.value;
+                optionTo.textContent = unit.name;
+                unitToSelect.appendChild(optionTo);
+            });
+
+            // Set default selections
+            unitFromSelect.value = units[0].value;
+            unitToSelect.value = units[1].value || units[0].value;
+
+            // Perform initial conversion
+            performConversion();
+        }
+
+        // Event Listeners
+        categorySelect.addEventListener('change', populateUnits);
+        inputValueEl.addEventListener('input', performConversion);
+        unitFromSelect.addEventListener('change', performConversion);
+        unitToSelect.addEventListener('change', performConversion);
+
+
+        // Copy Result to Clipboard
+        copyBtn.addEventListener('click', () => {
+            const textToCopy = resultDisplay.textContent;
+
+            // Create a temporary input element
+            const tempInput = document.createElement('input');
+            tempInput.value = textToCopy;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+
+            try {
+                // Use the older but more compatible method for clipboard access in iframes
+                document.execCommand('copy');
+                copyBtn.textContent = 'Copied!';
+                setTimeout(() => {
+                    copyBtn.textContent = 'Copy';
+                }, 1500);
+            } catch (err) {
+                console.error('Could not copy text: ', err);
+                copyBtn.textContent = 'Error!';
+            }
+
+            document.body.removeChild(tempInput);
+        });
+
+        // Initialize App
+        window.onload = function() {
+            initFirebase();
+            populateUnits();
+        };
+
+    </script>
+</body>
+</html>
